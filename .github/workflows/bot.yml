@@ -3,7 +3,7 @@ name: tg-image-bot
 on:
   schedule:
     # Страховка: если цепочка оборвётся, cron поднимет её снова
-    - cron: "0 */6 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 # Не даём двум сессиям бота работать одновременно
@@ -18,8 +18,8 @@ permissions:
 jobs:
   poll:
     runs-on: ubuntu-latest
-    # максимум GitHub — 6 часов; берём с запасом
-    timeout-minutes: 350
+    # короткая сессия ~4.5 мин, затем сразу следующая (самовосстановление)
+    timeout-minutes: 15
 
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -28,8 +28,8 @@ jobs:
       IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
       ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
       PROVIDER: ${{ vars.PROVIDER }}
-      # ~5 ч 33 мин — сессия живёт почти весь лимит job'а
-      RUN_SECONDS: "20000"
+      # ~4 мин 40 сек: пауза между сессиями минимальна
+      RUN_SECONDS: "280"
       PYTHONUNBUFFERED: "1"
 
     steps:
