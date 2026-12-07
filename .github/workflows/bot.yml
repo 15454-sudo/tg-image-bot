@@ -2,8 +2,8 @@ name: tg-image-bot
 
 on:
   schedule:
-    # GitHub запускает не чаще раза в 5 минут (может быть задержка)
-    - cron: "*/5 * * * *"
+    # Страховка: если цепочка оборвётся, cron поднимет её снова
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 # Не даём двум сессиям бота работать одновременно
@@ -13,11 +13,13 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write   # нужно, чтобы сессия могла запустить следующую
 
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # максимум GitHub — 6 часов; берём с запасом
+    timeout-minutes: 350
 
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -26,7 +28,8 @@ jobs:
       IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
       ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
       PROVIDER: ${{ vars.PROVIDER }}
-      RUN_SECONDS: "270"
+      # ~5 ч 33 мин — сессия живёт почти весь лимит job'а
+      RUN_SECONDS: "20000"
       PYTHONUNBUFFERED: "1"
 
     steps:
@@ -45,7 +48,6 @@ jobs:
             tg-offset-
 
       - name: Запуск бота
-        # Пока не добавлен токен Telegram — шаг пропускается, прогон остаётся зелёным
         if: ${{ env.TELEGRAM_BOT_TOKEN != '' }}
         run: python bot.py
 
@@ -60,3 +62,10 @@ jobs:
         with:
           path: .state
           key: tg-offset-${{ github.run_id }}
+
+      - name: Продолжить цепочку (следующая сессия)
+        # Бесшовный перезапуск: не ждём cron, а сразу стартуем следующий прогон
+        if: ${{ always() && env.TELEGRAM_BOT_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run bot.yml -R "${{ github.repository }}"
