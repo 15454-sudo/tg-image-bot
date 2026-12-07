@@ -252,6 +252,8 @@ def handle_message(msg: dict) -> None:
         send_text(chat_id, "⛔ У вас нет доступа к этому боту.")
         return
 
+    print(f"[msg] chat={chat_id} user={user_id} text={text[:60]!r}", flush=True)
+
     low = text.lower()
     if low.startswith("/start") or low.startswith("/help") or low in {"start", "помощь"}:
         send_text(chat_id, HELP_TEXT.format(provider=PROVIDER, model=MODEL))

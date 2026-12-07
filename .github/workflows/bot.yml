@@ -27,6 +27,7 @@ jobs:
       ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
       PROVIDER: ${{ vars.PROVIDER }}
       RUN_SECONDS: "270"
+      PYTHONUNBUFFERED: "1"
 
     steps:
       - uses: actions/checkout@v4
