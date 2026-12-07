@@ -22,6 +22,7 @@ Telegram-бот генерации изображений на Cloudflare Worker
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import random
@@ -77,18 +78,34 @@ HELP_TEXT = (
 
 # ---------------------------------------------------------------- HTTP (stdlib)
 def _request(url: str, data: bytes | None = None, headers: dict | None = None,
-             timeout: int = 60) -> tuple[int, dict, bytes]:
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers=headers or {},
-        method="POST" if data is not None else "GET",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, dict(resp.headers), resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, dict(exc.headers or {}), exc.read()
+             timeout: int = 60, attempts: int = 3) -> tuple[int, dict, bytes]:
+    """HTTP-запрос с повторами при обрыве соединения (IncompleteRead и т.п.)."""
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers=headers or {},
+            method="POST" if data is not None else "GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = resp.read()
+                return resp.status, dict(resp.headers), body
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:  # noqa: BLE001
+                body = b""
+            return exc.code, dict(exc.headers or {}), body
+        except (http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            print(f"[http] попытка {attempt}/{attempts}: {exc}", file=sys.stderr, flush=True)
+            if attempt < attempts:
+                time.sleep(1.0 * attempt)
+                continue
+            raise
+    raise last_exc or RuntimeError("HTTP request failed")
 
 
 def _multipart(fields: dict, files: dict) -> tuple[bytes, str]:
@@ -127,11 +144,11 @@ def save_offset(offset: int) -> None:
 
 
 # ---------------------------------------------------------------- Telegram
-def tg(method: str, payload: dict, timeout: int = 60) -> dict:
+def tg(method: str, payload: dict, timeout: int = 60, attempts: int = 3) -> dict:
     body = json.dumps(payload).encode()
     _, _, raw = _request(
         f"{TG_API}/{method}", body,
-        {"Content-Type": "application/json"}, timeout,
+        {"Content-Type": "application/json"}, timeout, attempts,
     )
     try:
         data = json.loads(raw)
@@ -287,6 +304,14 @@ def _tg_file_bytes(file_id: str) -> bytes:
     return body
 
 
+def _friendly_error(exc: Exception) -> str:
+    text = str(exc)
+    low = text.lower()
+    if "incompleteread" in low or "connection" in low or "timed out" in low or "eof" in low:
+        return "Сервер оборвал соединение при передаче картинки. Попробуйте ещё раз — обычно помогает."
+    return text[:800]
+
+
 # ---------------------------------------------------------------- обработка
 def handle_message(msg: dict) -> None:
     chat = msg.get("chat", {})
@@ -331,7 +356,7 @@ def handle_message(msg: dict) -> None:
             image = generate(prompt[:2000], image=source)
         except Exception as exc:  # noqa: BLE001
             print(f"[edit] {exc}", file=sys.stderr)
-            send_text(chat_id, f"❌ Не получилось отредактировать.\n\n`{str(exc)[:800]}`")
+            send_text(chat_id, f"❌ Не получилось отредактировать.\n\n`{_friendly_error(exc)}`")
             return
         send_photo(chat_id, image, f"🖌 {prompt[:700]}\n\n🤖 {EDIT_MODEL}")
         return
@@ -343,7 +368,7 @@ def handle_message(msg: dict) -> None:
         image = generate(prompt)
     except Exception as exc:  # noqa: BLE001
         print(f"[gen] {exc}", file=sys.stderr)
-        send_text(chat_id, f"❌ Не получилось сгенерировать.\n\n`{str(exc)[:800]}`")
+        send_text(chat_id, f"❌ Не получилось сгенерировать.\n\n`{_friendly_error(exc)}`")
         return
 
     send_photo(chat_id, image, f"🖼 {prompt[:800]}\n\n🤖 {BACKEND_LABEL}")
@@ -354,7 +379,7 @@ def poll_once(offset: int, timeout: int = 25) -> tuple[int, int]:
         "offset": offset,
         "timeout": timeout,
         "allowed_updates": ["message"],
-    }, timeout=timeout + 15)
+    }, timeout=timeout + 15, attempts=1)
     updates = data.get("result") or []
     for upd in updates:
         offset = upd["update_id"] + 1
