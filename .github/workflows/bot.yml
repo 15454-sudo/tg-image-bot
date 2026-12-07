@@ -1,0 +1,53 @@
+name: tg-image-bot
+
+on:
+  schedule:
+    # GitHub запускает не чаще раза в 5 минут (может быть задержка)
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+# Не даём двум сессиям бота работать одновременно
+concurrency:
+  group: tg-image-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Восстановить offset (позиция в очереди Telegram)
+        uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: tg-offset-${{ github.run_id }}
+          restore-keys: |
+            tg-offset-
+
+      - name: Запуск бота
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
+          ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
+          RUN_SECONDS: "270"
+        run: python bot.py
+
+      - name: Сохранить offset
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: tg-offset-${{ github.run_id }}
