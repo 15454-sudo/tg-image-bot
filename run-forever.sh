@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Постоянный запуск бота: держит процесс живым, перезапускает после сбоя.
+# Защита от двойного запуска — через flock (один супервизор на сервер).
 set -u
 cd /root/tg-image-bot
+
+exec 9>/root/tg-image-bot/.supervisor.lock
+if ! flock -n 9; then
+  echo "supervisor уже запущен — второй экземпляр не нужен" >&2
+  exit 1
+fi
 
 if [ -f .env ]; then
   set -a
