@@ -30,9 +30,10 @@ Telegram  ──getUpdates──►  GitHub Actions (bot.py)  ──REST──�
    → это `CLOUDFLARE_API_TOKEN` (права `Workers AI — Read` и `Edit`).
 
 Бесплатный лимит: **10 000 нейронов в сутки** (сброс в 00:00 UTC).
-На `flux-1-schnell` это ≈ 170–230 картинок в сутки; на дорогих моделях —
-единицы. Сверху — $0.011 за 1000 нейронов на платном плане Workers ($5/мес),
-там же остаётся бесплатный 10 000/день. Подробная таблица — в `MODELS.md`.
+На `flux-2-klein-4b` это ≈ 80 картинок/правок в сутки; на `flux-1-schnell`
+больше (~170–230), но она не умеет редактировать. Сверху — $0.011 за 1000
+нейронов на платном плане Workers ($5/мес), там же остаётся бесплатный
+10 000/день. Подробная таблица — в `MODELS.md`.
 
 ---
 
@@ -42,7 +43,7 @@ Telegram  ──getUpdates──►  GitHub Actions (bot.py)  ──REST──�
 
 | `PROVIDER` | Что нужно | Что даёт |
 |---|---|---|
-| `cloudflare` | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | Workers AI, модель из `IMAGE_MODEL` (по умолчанию `flux-1-schnell`), 10 000 нейронов/сутки бесплатно |
+| `cloudflare` | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | Workers AI, модель из `IMAGE_MODEL` (по умолчанию `flux-2-klein-4b`), 10 000 нейронов/сутки бесплатно |
 | `pollinations` | ничего (без ключей и регистрации) | Бесплатная генерация через `image.pollinations.ai`, модель flux |
 
 Логика: если `PROVIDER` не задан, бот сам выбирает `cloudflare` при наличии
@@ -58,7 +59,9 @@ Telegram  ──getUpdates──►  GitHub Actions (bot.py)  ──REST──�
    - `CLOUDFLARE_API_TOKEN`
 3. Вкладка **Variables** (необязательно):
    - `IMAGE_MODEL` — ID модели (см. `MODELS.md`). По умолчанию
-     `@cf/black-forest-labs/flux-1-schnell`.
+     `@cf/black-forest-labs/flux-2-klein-4b`.
+   - `EDIT_MODEL` — модель для редактирования присланных фото
+     (по умолчанию совпадает с `IMAGE_MODEL`).
    - `ALLOWED_USERS` — ID пользователей через запятую (ограничить доступ).
      Свой ID узнать у **@userinfobot**.
 4. Вкладка **Actions** → workflow `tg-image-bot` → **Enable workflow**.
@@ -91,7 +94,7 @@ pip install -r requirements.txt
 export TELEGRAM_BOT_TOKEN="..."
 export CLOUDFLARE_ACCOUNT_ID="..."
 export CLOUDFLARE_API_TOKEN="..."
-export IMAGE_MODEL="@cf/black-forest-labs/flux-1-schnell"
+export IMAGE_MODEL="@cf/black-forest-labs/flux-2-klein-4b"
 export RUN_SECONDS="100000000"   # фактически «работать всегда»
 python bot.py
 ```
@@ -116,9 +119,12 @@ WantedBy=multi-user.target
 ---
 
 ## 4. Команды бота
-- любое текстовое сообщение → генерация картинки;
+- текст → генерация картинки;
+- **фото (можно с подписью-промптом) → редактирование** через FLUX.2
+  (`input_image_0`, до 4 картинок, каждая < 512×512; бот сам берёт
+  уменьшенную версию из Telegram);
 - `/start`, `/help` — справка;
-- `/model` — текущая модель.
+- `/model` — текущие модели.
 
 ## 5. Частые проблемы
 - **`409 Conflict: terminated by other getUpdates`** — запущено два экземпляра.

@@ -37,8 +37,10 @@ import uuid
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CF_ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
-DEFAULT_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+DEFAULT_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
 MODEL = os.environ.get("IMAGE_MODEL", "").strip() or DEFAULT_MODEL
+# Модель для редактирования присланных фото (по умолчанию — та же FLUX.2)
+EDIT_MODEL = os.environ.get("EDIT_MODEL", "").strip() or MODEL
 # Бэкенд: cloudflare (нужны ключи) или pollinations (бесплатно, без ключей).
 # Если PROVIDER не задан — выбираем автоматически.
 PROVIDER = os.environ.get("PROVIDER", "").strip().lower()
@@ -61,12 +63,13 @@ STATE_FILE = STATE_DIR / "offset.json"
 
 HELP_TEXT = (
     "🖼 *Бот генерации изображений*\n\n"
-    "Отправь текстовое описание (промпт) — я нарисую картинку.\n\n"
-    "Бэкенд: `{provider}`\n"
-    "Модель: `{model}`\n\n"
+    "• Отправь текст — нарисую картинку.\n"
+    "• Отправь фото (можно с подписью) — отредактирую его.\n\n"
+    "Генерация: `{model}`\n"
+    "Редактирование: `{edit}`\n\n"
     "Команды:\n"
     "/start — помощь\n"
-    "/model — какой бэкенд и модель\n"
+    "/model — модели\n"
     "/help — эта справка\n\n"
     "Совет: чем подробнее промпт (стиль, свет, детали), тем лучше результат."
 )
@@ -173,8 +176,12 @@ def _is_flux2(model: str) -> bool:
     return "/flux-2" in model
 
 
-def generate(prompt: str) -> bytes:
+def generate(prompt: str, image: bytes | None = None) -> bytes:
     """Возвращает байты изображения. Бросает RuntimeError при ошибке API."""
+    if image is not None:
+        if PROVIDER != "cloudflare":
+            raise RuntimeError("Редактирование фото доступно только через Cloudflare")
+        return _generate_cloudflare(prompt, image)
     if PROVIDER == "pollinations":
         return _generate_pollinations(prompt)
     return _generate_cloudflare(prompt)
@@ -195,33 +202,42 @@ def _generate_pollinations(prompt: str) -> bytes:
     return body
 
 
-def _generate_cloudflare(prompt: str) -> bytes:
+def _generate_cloudflare(prompt: str, image: bytes | None = None) -> bytes:
+    model = EDIT_MODEL if image is not None else MODEL
+    api = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/run/{model}"
     headers = {"Authorization": f"Bearer {CF_TOKEN}"}
     seed = random.randint(0, 2**31 - 1)
 
     def call(include_seed: bool) -> tuple[int, dict, bytes]:
         h = dict(headers)
-        if _is_flux2(MODEL):
-            # Новые FLUX.2 принимают multipart/form-data
+        if _is_flux2(model) or image is not None:
+            # FLUX.2 принимает multipart/form-data (и картинку для редактирования)
             fields = {"prompt": prompt}
             if include_seed:
                 fields["seed"] = str(seed)
-            body, ctype = _multipart(fields, {})
+            files = {}
+            if image is not None:
+                files["input_image_0"] = ("input.jpg", image, "image/jpeg")
+            body, ctype = _multipart(fields, files)
             h["Content-Type"] = ctype
-            return _request(CF_API, body, h, 180)
+            return _request(api, body, h, 180)
         payload: dict = {"prompt": prompt}
-        if "flux-1-schnell" in MODEL:
+        if "flux-1-schnell" in model:
             payload["steps"] = 4
         if include_seed:
             payload["seed"] = seed
         h["Content-Type"] = "application/json"
-        return _request(CF_API, json.dumps(payload).encode(), h, 180)
+        return _request(api, json.dumps(payload).encode(), h, 180)
 
     status, resp_headers, resp = call(True)
-    # Некоторые модели пока не поддерживают seed — повторяем без него
+    # Некоторые модели не поддерживают seed — повторяем без него
     if status == 400 and b"seed" in resp and b"not allowed" in resp:
         status, resp_headers, resp = call(False)
 
+    return _parse_image_response(status, resp_headers, resp)
+
+
+def _parse_image_response(status: int, resp_headers: dict, resp: bytes) -> bytes:
     if status >= 400:
         raise RuntimeError(f"Cloudflare HTTP {status}: {resp[:400].decode('utf-8', 'replace')}")
 
@@ -239,29 +255,88 @@ def _generate_cloudflare(prompt: str) -> bytes:
     return resp
 
 
+# ---------------------------------------------------------------- Telegram-файлы
+def _pick_image_file_id(msg: dict) -> str | None:
+    """Берём вариант фото не больше 512px (требование FLUX.2 для input_image)."""
+    photos = msg.get("photo") or []
+    if photos:
+        fits = [p for p in photos if (p.get("width") or 0) <= 512]
+        pick = (
+            max(fits, key=lambda p: p.get("width") or 0)
+            if fits
+            else min(photos, key=lambda p: p.get("width") or 0)
+        )
+        return pick.get("file_id")
+    doc = msg.get("document") or {}
+    mime = doc.get("mime_type") or ""
+    if mime.startswith("image/") and (doc.get("file_size") or 0) <= 512 * 1024:
+        return doc.get("file_id")
+    return None
+
+
+def _tg_file_bytes(file_id: str) -> bytes:
+    data = tg("getFile", {"file_id": file_id})
+    path = (data.get("result") or {}).get("file_path")
+    if not path:
+        raise RuntimeError("Telegram не отдал файл (getFile)")
+    status, _, body = _request(
+        f"https://api.telegram.org/file/bot{TG_TOKEN}/{path}", None, {}, 120
+    )
+    if status >= 400 or not body:
+        raise RuntimeError(f"Не удалось скачать файл из Telegram (HTTP {status})")
+    return body
+
+
 # ---------------------------------------------------------------- обработка
 def handle_message(msg: dict) -> None:
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
     user_id = (msg.get("from") or {}).get("id")
     text = (msg.get("text") or "").strip()
-    if not chat_id or not text:
+    caption = (msg.get("caption") or "").strip()
+    file_id = _pick_image_file_id(msg)
+
+    if not chat_id or (not text and not file_id):
         return
 
     if ALLOWED_USERS and user_id not in ALLOWED_USERS:
         send_text(chat_id, "⛔ У вас нет доступа к этому боту.")
         return
 
-    print(f"[msg] chat={chat_id} user={user_id} text={text[:60]!r}", flush=True)
+    print(
+        f"[msg] chat={chat_id} user={user_id} text={text[:60]!r} photo={bool(file_id)}",
+        flush=True,
+    )
 
-    low = text.lower()
-    if low.startswith("/start") or low.startswith("/help") or low in {"start", "помощь"}:
-        send_text(chat_id, HELP_TEXT.format(provider=PROVIDER, model=MODEL))
-        return
-    if low.startswith("/model"):
-        send_text(chat_id, f"Бэкенд: `{PROVIDER}`\nМодель: `{BACKEND_LABEL}`")
+    if text:
+        low = text.lower()
+        if low.startswith("/start") or low.startswith("/help") or low in {"start", "помощь"}:
+            send_text(chat_id, HELP_TEXT.format(model=MODEL, edit=EDIT_MODEL))
+            return
+        if low.startswith("/model"):
+            send_text(
+                chat_id,
+                f"Бэкенд: `{PROVIDER}`\n"
+                f"Генерация: `{MODEL}`\n"
+                f"Редактирование: `{EDIT_MODEL}`",
+            )
+            return
+
+    # --- редактирование присланного фото
+    if file_id:
+        prompt = text or caption or "улучши это изображение, сохрани основу и детали"
+        send_text(chat_id, "🖌 Редактирую изображение, подождите…")
+        try:
+            source = _tg_file_bytes(file_id)
+            image = generate(prompt[:2000], image=source)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[edit] {exc}", file=sys.stderr)
+            send_text(chat_id, f"❌ Не получилось отредактировать.\n\n`{str(exc)[:800]}`")
+            return
+        send_photo(chat_id, image, f"🖌 {prompt[:700]}\n\n🤖 {EDIT_MODEL}")
         return
 
+    # --- обычная генерация по тексту
     prompt = text[:2000]
     send_text(chat_id, "🎨 Генерирую изображение, подождите…")
     try:
@@ -309,7 +384,7 @@ def main() -> int:
 
     offset = load_offset()
     deadline = time.time() + RUN_SECONDS
-    print(f"Старт: бэкенд={PROVIDER}, модель={BACKEND_LABEL}, offset={offset}, лимит={RUN_SECONDS}s")
+    print(f"Старт: бэкенд={PROVIDER}, генерация={MODEL}, редактирование={EDIT_MODEL}, offset={offset}, лимит={RUN_SECONDS}s")
 
     while time.time() < deadline:
         remaining = max(1, int(deadline - time.time()))

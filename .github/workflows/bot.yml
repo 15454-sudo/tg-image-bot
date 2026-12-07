@@ -21,6 +21,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       IMAGE_MODEL: ${{ vars.IMAGE_MODEL }}
+      EDIT_MODEL: ${{ vars.EDIT_MODEL }}
       ALLOWED_USERS: ${{ vars.ALLOWED_USERS }}
       PROVIDER: ${{ vars.PROVIDER }}
       RUN_SECONDS: "280"
