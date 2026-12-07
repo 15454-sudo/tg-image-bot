@@ -47,6 +47,10 @@ jobs:
         if: ${{ env.TELEGRAM_BOT_TOKEN != '' && env.CLOUDFLARE_API_TOKEN != '' && env.CLOUDFLARE_ACCOUNT_ID != '' }}
         run: python bot.py
 
+      - name: Подготовить каталог состояния
+        if: always()
+        run: mkdir -p .state
+
       - name: Сохранить offset
         if: always()
         continue-on-error: true
