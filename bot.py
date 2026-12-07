@@ -29,6 +29,7 @@ import sys
 import time
 import pathlib
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -38,6 +39,14 @@ CF_ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
 DEFAULT_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 MODEL = os.environ.get("IMAGE_MODEL", "").strip() or DEFAULT_MODEL
+# Бэкенд: cloudflare (нужны ключи) или pollinations (бесплатно, без ключей).
+# Если PROVIDER не задан — выбираем автоматически.
+PROVIDER = os.environ.get("PROVIDER", "").strip().lower()
+if PROVIDER not in {"cloudflare", "pollinations"}:
+    PROVIDER = "cloudflare" if (CF_ACCOUNT and CF_TOKEN) else "pollinations"
+BACKEND_LABEL = (
+    f"{MODEL}" if PROVIDER == "cloudflare" else "pollinations (flux, без ключей)"
+)
 ALLOWED_USERS = {
     int(x) for x in os.environ.get("ALLOWED_USERS", "").replace(";", ",").split(",")
     if x.strip().lstrip("-").isdigit()
@@ -53,10 +62,11 @@ STATE_FILE = STATE_DIR / "offset.json"
 HELP_TEXT = (
     "🖼 *Бот генерации изображений*\n\n"
     "Отправь текстовое описание (промпт) — я нарисую картинку.\n\n"
+    "Бэкенд: `{provider}`\n"
     "Модель: `{model}`\n\n"
     "Команды:\n"
     "/start — помощь\n"
-    "/model — какая модель используется\n"
+    "/model — какой бэкенд и модель\n"
     "/help — эта справка\n\n"
     "Совет: чем подробнее промпт (стиль, свет, детали), тем лучше результат."
 )
@@ -165,6 +175,27 @@ def _is_flux2(model: str) -> bool:
 
 def generate(prompt: str) -> bytes:
     """Возвращает байты изображения. Бросает RuntimeError при ошибке API."""
+    if PROVIDER == "pollinations":
+        return _generate_pollinations(prompt)
+    return _generate_cloudflare(prompt)
+
+
+def _generate_pollinations(prompt: str) -> bytes:
+    seed = random.randint(0, 2**31 - 1)
+    query = urllib.parse.urlencode({
+        "width": 1024, "height": 1024, "nologo": "true",
+        "seed": seed, "model": "flux",
+    })
+    url = "https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt) + "?" + query
+    status, _, body = _request(url, None, {"User-Agent": "tg-image-bot"}, 180)
+    if status >= 400:
+        raise RuntimeError(f"Pollinations HTTP {status}: {body[:300].decode('utf-8', 'replace')}")
+    if not body:
+        raise RuntimeError("Pollinations вернул пустой ответ")
+    return body
+
+
+def _generate_cloudflare(prompt: str) -> bytes:
     seed = random.randint(0, 2**31 - 1)
     headers = {"Authorization": f"Bearer {CF_TOKEN}"}
 
@@ -214,10 +245,10 @@ def handle_message(msg: dict) -> None:
 
     low = text.lower()
     if low.startswith("/start") or low.startswith("/help") or low in {"start", "помощь"}:
-        send_text(chat_id, HELP_TEXT.format(model=MODEL))
+        send_text(chat_id, HELP_TEXT.format(provider=PROVIDER, model=MODEL))
         return
     if low.startswith("/model"):
-        send_text(chat_id, f"Текущая модель: `{MODEL}`")
+        send_text(chat_id, f"Бэкенд: `{PROVIDER}`\nМодель: `{BACKEND_LABEL}`")
         return
 
     prompt = text[:2000]
@@ -229,7 +260,7 @@ def handle_message(msg: dict) -> None:
         send_text(chat_id, f"❌ Не получилось сгенерировать.\n\n`{str(exc)[:800]}`")
         return
 
-    send_photo(chat_id, image, f"🖼 {prompt[:800]}\n\n🤖 {MODEL}")
+    send_photo(chat_id, image, f"🖼 {prompt[:800]}\n\n🤖 {BACKEND_LABEL}")
 
 
 def poll_once(offset: int, timeout: int = 25) -> tuple[int, int]:
@@ -250,13 +281,14 @@ def poll_once(offset: int, timeout: int = 25) -> tuple[int, int]:
 
 
 def main() -> int:
-    missing = [
-        name for name, val in (
-            ("TELEGRAM_BOT_TOKEN", TG_TOKEN),
-            ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
-            ("CLOUDFLARE_API_TOKEN", CF_TOKEN),
-        ) if not val
-    ]
+    missing = [name for name, val in (("TELEGRAM_BOT_TOKEN", TG_TOKEN),) if not val]
+    if PROVIDER == "cloudflare":
+        missing += [
+            name for name, val in (
+                ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
+                ("CLOUDFLARE_API_TOKEN", CF_TOKEN),
+            ) if not val
+        ]
     if missing:
         print("Не заданы переменные окружения: " + ", ".join(missing), file=sys.stderr)
         return 1
@@ -266,7 +298,7 @@ def main() -> int:
 
     offset = load_offset()
     deadline = time.time() + RUN_SECONDS
-    print(f"Старт: модель={MODEL}, offset={offset}, лимит={RUN_SECONDS}s")
+    print(f"Старт: бэкенд={PROVIDER}, модель={BACKEND_LABEL}, offset={offset}, лимит={RUN_SECONDS}s")
 
     while time.time() < deadline:
         remaining = max(1, int(deadline - time.time()))

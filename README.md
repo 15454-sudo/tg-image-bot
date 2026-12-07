@@ -36,6 +36,19 @@ Telegram  ──getUpdates──►  GitHub Actions (bot.py)  ──REST──�
 
 ---
 
+## Бэкенды
+
+Бот умеет работать через два источника, переключение автоматическое:
+
+| `PROVIDER` | Что нужно | Что даёт |
+|---|---|---|
+| `cloudflare` | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` | Workers AI, модель из `IMAGE_MODEL` (по умолчанию `flux-1-schnell`), 10 000 нейронов/сутки бесплатно |
+| `pollinations` | ничего (без ключей и регистрации) | Бесплатная генерация через `image.pollinations.ai`, модель flux |
+
+Логика: если `PROVIDER` не задан, бот сам выбирает `cloudflare` при наличии
+ключей, иначе `pollinations`. То есть можно запустить сразу, а ключи Cloudflare
+добавить позже — бот переключится сам.
+
 ## 2. Запуск на GitHub Actions
 
 1. Загрузите проект в репозиторий GitHub.
