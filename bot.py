@@ -196,22 +196,31 @@ def _generate_pollinations(prompt: str) -> bytes:
 
 
 def _generate_cloudflare(prompt: str) -> bytes:
-    seed = random.randint(0, 2**31 - 1)
     headers = {"Authorization": f"Bearer {CF_TOKEN}"}
+    seed = random.randint(0, 2**31 - 1)
 
-    if _is_flux2(MODEL):
-        # Новые FLUX.2 принимают multipart/form-data
-        body, ctype = _multipart({"prompt": prompt, "seed": str(seed)}, {})
-        headers["Content-Type"] = ctype
-        status, resp_headers, resp = _request(CF_API, body, headers, 180)
-    else:
-        payload = {"prompt": prompt, "seed": seed}
+    def call(include_seed: bool) -> tuple[int, dict, bytes]:
+        h = dict(headers)
+        if _is_flux2(MODEL):
+            # Новые FLUX.2 принимают multipart/form-data
+            fields = {"prompt": prompt}
+            if include_seed:
+                fields["seed"] = str(seed)
+            body, ctype = _multipart(fields, {})
+            h["Content-Type"] = ctype
+            return _request(CF_API, body, h, 180)
+        payload: dict = {"prompt": prompt}
         if "flux-1-schnell" in MODEL:
             payload["steps"] = 4
-        headers["Content-Type"] = "application/json"
-        status, resp_headers, resp = _request(
-            CF_API, json.dumps(payload).encode(), headers, 180
-        )
+        if include_seed:
+            payload["seed"] = seed
+        h["Content-Type"] = "application/json"
+        return _request(CF_API, json.dumps(payload).encode(), h, 180)
+
+    status, resp_headers, resp = call(True)
+    # Некоторые модели пока не поддерживают seed — повторяем без него
+    if status == 400 and b"seed" in resp and b"not allowed" in resp:
+        status, resp_headers, resp = call(False)
 
     if status >= 400:
         raise RuntimeError(f"Cloudflare HTTP {status}: {resp[:400].decode('utf-8', 'replace')}")
