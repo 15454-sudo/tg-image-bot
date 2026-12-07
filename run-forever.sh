@@ -23,7 +23,8 @@ LOG=/root/tg-image-bot/bot.log
 
 echo "[supervisor] запуск $(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$LOG"
 while true; do
-  python3 bot.py >> "$LOG" 2>&1
+  # 9>&- — не передаём дочернему процессу fd блокировки flock
+  python3 bot.py 9>&- >> "$LOG" 2>&1
   code=$?
   echo "[supervisor] bot.py завершился (exit=$code), перезапуск через 3с $(date -u '+%H:%M:%S')" >> "$LOG"
   sleep 3
